@@ -11,8 +11,14 @@ PANE_PID="$1"
 CACHE="/tmp/.tmux_resurrect_ps_cache"
 NOW=$(date +%s)
 
-# Refresh cache if stale (>2s old) or missing
-if [[ ! -f "$CACHE" ]] || [[ $(( NOW - $(stat -f %m "$CACHE" 2>/dev/null || stat -c %Y "$CACHE" 2>/dev/null || echo 0) )) -gt 2 ]]; then
+# Refresh cache if stale (>2s old) or missing. Try GNU stat first: on Linux,
+# `stat -f %m` means filesystem stats, not mtime, and prints non-numeric text.
+cache_mtime=0
+if [[ -f "$CACHE" ]]; then
+    cache_mtime=$(stat -c %Y "$CACHE" 2>/dev/null || stat -f %m "$CACHE" 2>/dev/null || echo 0)
+    [[ "$cache_mtime" =~ ^[0-9]+$ ]] || cache_mtime=0
+fi
+if [[ ! -f "$CACHE" ]] || [[ $(( NOW - cache_mtime )) -gt 2 ]]; then
     ps -eo ppid,args 2>/dev/null | sed 's/^ *//' > "$CACHE"
 fi
 

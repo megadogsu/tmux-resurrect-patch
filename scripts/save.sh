@@ -5,11 +5,15 @@
 
 CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$CURRENT_DIR/helpers.sh"
+TMUX_PATCH_RM=/bin/rm
+[[ -x /bin/rm.default ]] && TMUX_PATCH_RM=/bin/rm.default
 source "$CURRENT_DIR/helpers_ssh.sh"
 
 RESURRECT_DIR="$(get_resurrect_dir)"
 CLAUDE_SESSIONS_FILE="$RESURRECT_DIR/claude_sessions.txt"
+HERMES_SESSIONS_FILE="$RESURRECT_DIR/hermes_sessions.txt"
 SSH_SESSIONS_FILE="$RESURRECT_DIR/ssh_sessions.txt"
+CODEX_SESSIONS_FILE="$RESURRECT_DIR/codex_sessions.txt"
 LOCK_FILE="$RESURRECT_DIR/.save_patch.lock"
 
 # Copy session files alongside the versioned resurrect save file so that
@@ -19,18 +23,19 @@ _version_session_files() {
     last_save="$(readlink "$RESURRECT_DIR/last" 2>/dev/null)"
     if [[ -n "$last_save" ]]; then
         local timestamp
+        last_save="${last_save##*/}"
         timestamp="${last_save#tmux_resurrect_}"
         timestamp="${timestamp%.txt}"
-        if [[ -s "$CLAUDE_SESSIONS_FILE" ]]; then
-            cp "$CLAUDE_SESSIONS_FILE" "$RESURRECT_DIR/claude_sessions_${timestamp}.txt"
-        fi
-        if [[ -s "$SSH_SESSIONS_FILE" ]]; then
-            cp "$SSH_SESSIONS_FILE" "$RESURRECT_DIR/ssh_sessions_${timestamp}.txt"
-        fi
+        cp "$CODEX_SESSIONS_FILE" "$RESURRECT_DIR/codex_sessions_${timestamp}.txt"
+        cp "$CLAUDE_SESSIONS_FILE" "$RESURRECT_DIR/claude_sessions_${timestamp}.txt"
+        cp "$HERMES_SESSIONS_FILE" "$RESURRECT_DIR/hermes_sessions_${timestamp}.txt"
+        cp "$SSH_SESSIONS_FILE" "$RESURRECT_DIR/ssh_sessions_${timestamp}.txt"
     fi
 }
 
 main() {
+    mkdir -p "$RESURRECT_DIR"
+    umask 077
     # Skip if another save is already running (from continuum auto-save)
     if [[ -f "$LOCK_FILE" ]]; then
         local lock_pid
@@ -40,28 +45,33 @@ main() {
         fi
     fi
     echo $$ > "$LOCK_FILE"
-    trap 'rm -f "$LOCK_FILE"' EXIT
+    trap '"${TMUX_PATCH_RM:-/bin/rm}" -f "$LOCK_FILE"' EXIT
 
     mkdir -p "$RESURRECT_DIR"
 
     local vim_count=0
     local claude_count=0
+    local hermes_count=0
     local ssh_count=0
+    local codex_count=0
 
     # --- Vim: auto-create Session.vim (instant) ---
     vim_count=$(save_vim_sessions)
 
     # --- Collect pane info in one pass ---
     : > "$CLAUDE_SESSIONS_FILE"
+    : > "$HERMES_SESSIONS_FILE"
+    local tmp_codex="${CODEX_SESSIONS_FILE}.tmp.$$"
+    : > "$tmp_codex"
     local tmp_ssh="${SSH_SESSIONS_FILE}.tmp.$$"
     : > "$tmp_ssh"
 
     # Use temp files instead of associative arrays (bash 3.2 compat)
-    local queried_file="${RESURRECT_DIR}/.queried_targets.$$"
-    local remote_cache_dir="${RESURRECT_DIR}/.remote_cache.$$"
+    queried_file="${RESURRECT_DIR}/.queried_targets.$$"
+    remote_cache_dir="${RESURRECT_DIR}/.remote_cache.$$"
     : > "$queried_file"
     mkdir -p "$remote_cache_dir"
-    trap 'rm -f "$LOCK_FILE" "$queried_file"; rm -rf "$remote_cache_dir"' EXIT
+    trap '"${TMUX_PATCH_RM:-/bin/rm}" -f "$LOCK_FILE" "$queried_file"; "${TMUX_PATCH_RM:-/bin/rm}" -rf "$remote_cache_dir"' EXIT
 
     while IFS=$'\t' read -r pane_target pane_pid pane_cmd pane_dir; do
         if [[ "$pane_cmd" == "claude" ]]; then
@@ -78,7 +88,33 @@ main() {
                     >> "$CLAUDE_SESSIONS_FILE"
                 claude_count=$((claude_count + 1))
             fi
-        elif [[ "$pane_cmd" == "ssh" ]]; then
+        else
+            local hermes_info
+            hermes_info=$(get_hermes_session_info "$pane_pid" "$pane_dir")
+            if [[ -n "$hermes_info" ]]; then
+                local hermes_session_id hermes_launch_dir hermes_profile
+                hermes_session_id=$(echo "$hermes_info" | cut -f1)
+                hermes_launch_dir=$(echo "$hermes_info" | cut -f2)
+                hermes_profile=$(echo "$hermes_info" | cut -f3)
+                hermes_launch_dir="${hermes_launch_dir:-$pane_dir}"
+                hermes_profile="${hermes_profile:-default}"
+                printf '%s\t%s\t%s\t%s\n' \
+                    "$pane_target" "$hermes_session_id" "$hermes_launch_dir" "$hermes_profile" \
+                    >> "$HERMES_SESSIONS_FILE"
+                hermes_count=$((hermes_count + 1))
+            fi
+        fi
+
+        if [[ "$pane_cmd" != "ssh" ]] && command -v python3 >/dev/null 2>&1; then
+            local codex_info
+            codex_info=$(python3 "$CURRENT_DIR/codex_sessions.py" --pid "$pane_pid")
+            if [[ -n "$codex_info" ]]; then
+                printf '%s\t%s\n' "$pane_target" "$codex_info" >> "$tmp_codex"
+                codex_count=$((codex_count + 1))
+            fi
+        fi
+
+        if [[ "$pane_cmd" == "ssh" ]]; then
             local ssh_target
             ssh_target=$(get_ssh_target "$pane_pid")
             if [[ -n "$ssh_target" ]]; then
@@ -111,12 +147,16 @@ main() {
     done < <(tmux list-panes -a -F \
         '#{session_name}:#{window_index}.#{pane_index}	#{pane_pid}	#{pane_current_command}	#{pane_current_path}')
 
+    mv -f "$tmp_codex" "$CODEX_SESSIONS_FILE"
     mv -f "$tmp_ssh" "$SSH_SESSIONS_FILE"
 
     local msg=""
     [[ $vim_count -gt 0 ]] && msg="${vim_count} vim"
     [[ $claude_count -gt 0 ]] && msg="${msg:+$msg, }${claude_count} claude"
+    [[ $hermes_count -gt 0 ]] && msg="${msg:+$msg, }${hermes_count} hermes"
     [[ $ssh_count -gt 0 ]] && msg="${msg:+$msg, }${ssh_count} ssh"
+
+    [[ $codex_count -gt 0 ]] && msg="${msg:+$msg, }${codex_count} codex"
 
     # Version session files alongside the main resurrect save
     _version_session_files

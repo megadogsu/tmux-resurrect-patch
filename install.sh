@@ -13,15 +13,20 @@ echo "Installing tmux-patch..."
 echo "  Source:      $SRC_DIR"
 echo "  Destination: $DEST_DIR"
 
-# Remove existing runtime copy (may have stale .git or old files)
-if [[ -d "$DEST_DIR" ]]; then
-    echo "  Removing old installation..."
-    rm -rf "$DEST_DIR"
+CONFIG="${HOME}/.tmux.conf"
+LINE='run-shell ~/.tmux/plugins/tmux-patch/scripts/continuum.sh'
+if ! grep -Fxq "$LINE" "$CONFIG"; then
+    printf '\n# Keep continuum autosave after status-line plugins.\n%s\n' "$LINE" >> "$CONFIG"
+fi
+
+if [[ "$SRC_DIR" == "$DEST_DIR" ]]; then
+    echo "Run install.sh from the source checkout, outside the plugin directory." >&2
+    exit 1
 fi
 
 # Copy everything except .git
 mkdir -p "$DEST_DIR"
-rsync -a --exclude=".git" --exclude="install.sh" --exclude="uninstall.sh" \
+rsync -a --delete --exclude=".git" --exclude="install.sh" --exclude="uninstall.sh" \
     "$SRC_DIR/" "$DEST_DIR/"
 
 echo "  Installed. Reload tmux config to activate:"

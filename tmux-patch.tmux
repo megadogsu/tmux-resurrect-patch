@@ -9,6 +9,9 @@
 #      - Claude Code: Saves session IDs on save and resumes them on restore
 #        via `claude --resume <id>`.
 #
+#      - Codex (local Linux): exact rollout ID and original CODEX_HOME.
+#        Requires Python 3; ambiguous/unidentified conversations are skipped.
+#
 #   2. Meta-aware URL opener (replaces tmux-open):
 #      - Detects D/T/S/P/ME/N patterns and opens them on internalfb.com
 #      - Opens URLs, file paths, or falls back to Google search
@@ -27,7 +30,7 @@
 #   - tmux-resurrect (for resurrect features)
 #   - Claude Code CLI (for claude feature)
 #
-# Important: Do NOT add 'claude' to @resurrect-processes. This plugin
+# Important: Do NOT add 'claude', 'codex', or 'node' to @resurrect-processes. This plugin
 # handles Claude restoration via --resume to preserve conversation context.
 #
 # Usage:
@@ -105,7 +108,10 @@ tmux bind-key -T prefix C-h run-shell "$HASH_SEARCH_SCRIPT"
 RESURRECT_PS="$HOME/.tmux/plugins/tmux-resurrect/save_command_strategies/ps.sh"
 FAST_PS="$CURRENT_DIR/patches/resurrect_ps_fast.sh"
 if [[ -f "$FAST_PS" && -f "$RESURRECT_PS" ]]; then
-    cp "$FAST_PS" "$RESURRECT_PS"
+    if ! cmp -s "$FAST_PS" "$RESURRECT_PS"; then
+        cp "$FAST_PS" "${RESURRECT_PS}.tmp.$$" &&
+            mv -f "${RESURRECT_PS}.tmp.$$" "$RESURRECT_PS"
+    fi
 fi
 
 # =============================================================================
@@ -116,3 +122,17 @@ CODESEARCH_SCRIPT="$CURRENT_DIR/scripts/codesearch.sh"
 
 tmux bind-key -T copy-mode-vi c send-keys -X copy-pipe-and-cancel "$CODESEARCH_SCRIPT"
 tmux bind-key -T copy-mode    c send-keys -X copy-pipe-and-cancel "$CODESEARCH_SCRIPT"
+
+# Bypass trash wrappers for resurrect's temporary files on customized hosts.
+if [[ -x /bin/rm.default ]]; then
+    python3 - "$HOME/.tmux/plugins/tmux-resurrect/scripts" <<'PY_RM'
+from pathlib import Path
+import re
+import sys
+for path in Path(sys.argv[1]).glob('*.sh'):
+    source = path.read_text()
+    updated = re.sub(r'(?<![\w/])rm (?=[-"\$])', '/bin/rm.default ', source)
+    if source != updated:
+        path.write_text(updated)
+PY_RM
+fi

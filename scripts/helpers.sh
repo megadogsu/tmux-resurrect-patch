@@ -43,7 +43,7 @@ save_vim_sessions() {
     echo "$count"
 }
 
-# --- Claude helpers ---
+# --- Agent helpers ---
 
 # Get all descendant PIDs of a given PID (recursive).
 get_descendant_pids() {
@@ -52,11 +52,49 @@ get_descendant_pids() {
     children=$(pgrep -P "$pid" 2>/dev/null)
     for child in $children; do
         child="${child// /}"
-        [[ -z "$child" ]] && continue
+        [[ -z "$child" || "$child" == "$$" ]] && continue
         echo "$child"
         get_descendant_pids "$child"
     done
 }
+
+# Extract Hermes session info from a pane's process tree.
+# Requires Hermes CLI to publish $HERMES_HOME/runtime/tmux-resurrect/<pid>.tsv.
+# Prints "session_id<TAB>launch_dir<TAB>profile" to stdout.
+get_hermes_session_info() {
+    local shell_pid="$1"
+    local pane_dir="$2"
+
+    local all_pids
+    all_pids=$(get_descendant_pids "$shell_pid")
+
+    for pid in $all_pids; do
+        [[ -z "$pid" ]] && continue
+
+        local hermes_home="$HOME/.hermes"
+        if [[ -d /proc ]]; then
+            local env_home
+            env_home=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | \
+                       sed -n 's/^HERMES_HOME=//p' | head -1)
+            [[ -n "$env_home" ]] && hermes_home="$env_home"
+        fi
+
+        local marker="$hermes_home/runtime/tmux-resurrect/${pid}.tsv"
+        [[ -f "$marker" ]] || continue
+
+        local session_id launch_dir profile
+        IFS=$'\t' read -r session_id launch_dir profile < "$marker"
+        [[ -z "$session_id" ]] && continue
+        launch_dir="${launch_dir:-$pane_dir}"
+        profile="${profile:-default}"
+        printf '%s\t%s\t%s\n' "$session_id" "$launch_dir" "$profile"
+        return 0
+    done
+
+    return 1
+}
+
+# --- Claude helpers ---
 
 # Given a CLAUDE_LAUNCHER_SESSION_FILE path, extract the active session ID,
 # session file path, and launch directory.
